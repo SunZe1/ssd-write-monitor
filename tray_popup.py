@@ -87,6 +87,18 @@ class HoverIcon(pystray.Icon):
         self.menu_open = False
         self.suppress_until = 0.0
         self.hover_blocked = False
+        self._in_context_menu = False
+        self._rdown_at = 0.0
+
+    def refresh_menu_state(self, now=None, button_down=None):
+        """如果用户按下右键后拖出图标外松开，系统不会投递 WM_RBUTTONUP，这里自动解除卡死状态。"""
+        if self.menu_open and not self._in_context_menu and self._rdown_at > 0:
+            now = time.monotonic() if now is None else now
+            button_down = mouse_button_down() if button_down is None else button_down
+            elapsed = now - self._rdown_at
+            if (not button_down and elapsed >= 0.25) or elapsed >= 3.0:
+                self.menu_open = False
+                self._rdown_at = 0.0
 
     def _on_notify(self, wparam, lparam):
         # Windows sends the right-button-down notification before the
@@ -96,9 +108,11 @@ class HoverIcon(pystray.Icon):
         right_button_down = lparam == 0x0204
         right_button_up = lparam == 0x0205
         if right_button_down:
+            now = time.monotonic()
             self.menu_open = True
+            self._rdown_at = now
             self.hover_blocked = True
-            self.suppress_until = max(self.suppress_until, time.monotonic() + 0.8)
+            self.suppress_until = max(self.suppress_until, now + 0.8)
             return super()._on_notify(wparam, lparam)
         if not right_button_up:
             if lparam in (0x0201, 0x0202):
@@ -106,13 +120,17 @@ class HoverIcon(pystray.Icon):
                 self.suppress_until = max(self.suppress_until, time.monotonic() + 0.8)
             return super()._on_notify(wparam, lparam)
 
+        self._in_context_menu = True
         self.menu_open = True
+        self._rdown_at = 0.0
         self.hover_blocked = True
         try:
             return super()._on_notify(wparam, lparam)
         finally:
             self.suppress_until = max(self.suppress_until, time.monotonic() + 0.8)
+            self._in_context_menu = False
             self.menu_open = False
+            self._rdown_at = 0.0
 
 
 class TrayPopup:
@@ -154,14 +172,23 @@ class TrayPopup:
         self.locator = TrayIconLocator()
         self.signature = None
         self.value_labels = []
+        self._last_placement = None
         self.window.update_idletasks()
         self.hwnd = USER.GetAncestor(self.window.winfo_id(), 2)
         style = USER.GetWindowLongW(self.hwnd, -20)
         USER.SetWindowLongW(self.hwnd, -20, style | 0x08000000 | 0x80)  # NOACTIVATE / TOOLWINDOW
 
+    def _dpi_scale(self):
+        try:
+            return max(1.0, float(self.window.winfo_fpixels("1i")) / 96.0)
+        except Exception:
+            return 1.0
+
     def update(self, snapshot, paused=False):
         self.snapshot, self.paused = snapshot, paused
         if self.visible:
+            if isinstance(self.icon, HoverIcon):
+                self.icon.refresh_menu_state()
             if (self.icon and (self.icon.menu_open or
                                getattr(self.icon, "hover_blocked", False) is True or
                                time.monotonic() < self.icon.suppress_until)):
@@ -171,9 +198,27 @@ class TrayPopup:
 
     def render(self, work):
         disks = [disk for disk in self.snapshot["disks"] if disk.get("enabled")]
-        columns = max(1, min(len(disks), 4, (work.right - work.left - 64) // 280))
-        signature = (repr(disks), self.paused, self.snapshot.get("history_error"),
-                     self.snapshot.get("error"), self.snapshot.get("pending"), columns)
+        scale = self._dpi_scale()
+        card_width = max(240, int(280 * scale))
+        columns = max(1, min(len(disks), 4, max(1, (work.right - work.left - int(64 * scale)) // card_width)))
+        rendered_disks = tuple(
+            (
+                disk.get("disk_id"),
+                disk.get("alias") or disk.get("model") or "SSD",
+                disk_values(disk),
+                disk.get("week_days", 0) if disk.get("week_bytes") is not None else None,
+            )
+            for disk in disks
+        )
+        signature = (
+            rendered_disks,
+            self.paused,
+            self.snapshot.get("history_error"),
+            bool(self.snapshot.get("error")),
+            self.snapshot.get("pending"),
+            columns,
+            round(scale, 2),
+        )
         if signature == self.signature:
             return
         self.signature = signature
@@ -187,7 +232,7 @@ class TrayPopup:
             card.grid(row=index // columns, column=index % columns, sticky="nsew", padx=4, pady=4)
             name = disk.get("alias") or disk.get("model") or "SSD"
             tk.Label(card, text=name, background="white", foreground="#0f172a",
-                     font=("Microsoft YaHei UI", 10, "bold"), wraplength=245,
+                     font=("Microsoft YaHei UI", 10, "bold"), wraplength=int(245 * scale),
                      anchor="w", justify="left", height=2).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
             labels = []
             for row, (label, value) in enumerate(zip(LABELS, disk_values(disk)), 1):
@@ -198,24 +243,34 @@ class TrayPopup:
                 item.grid(row=row, column=1, sticky="e", padx=(14, 0), pady=4)
                 labels.append(item)
             self.value_labels.append(labels)
-            coverage = f"近七天已有 {disk.get('week_days', 0)} 天记录" if disk.get("week_bytes") is not None else "近七天记录读取中或暂不可用"
+            week_bytes = disk.get("week_bytes")
+            week_days = disk.get("week_days", 0)
+            if week_bytes is not None:
+                if 0 < week_days < 7:
+                    coverage = f"近七天已有 {week_days} 天记录（采样日均 {week_bytes / week_days / GIB:.2f} GiB）"
+                else:
+                    coverage = f"近七天已有 {week_days} 天记录"
+            else:
+                coverage = "近七天记录读取中或暂不可用"
             tk.Label(card, text=coverage, background="white", foreground="#64748b",
                      font=("Microsoft YaHei UI", 9)).grid(row=len(LABELS) + 1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         if not disks:
             tk.Label(self.cards, text="未启用可监控硬盘，双击打开管理窗口。",
                      background="#f8fafc", padx=8, pady=20).grid()
-        notes = ["近七天含今天，日均为已确认写入总量除以 7。双击打开管理。"]
+        notes = ["近七天含今天，上方日均按总写入÷7摊薄（不足7天见卡片底部采样日均）。双击打开管理。"]
         if self.snapshot.get("history_error"):
             notes.append(self.snapshot["history_error"])
         if self.snapshot.get("error"):
             notes.append("采集异常，请打开管理窗口查看。")
         if self.snapshot.get("pending"):
             notes.append(f"{self.snapshot['pending']} 批记录等待写入 Excel。")
-        self.footer.configure(text="\n".join(notes), wraplength=max(280, columns * 280))
+        self.footer.configure(text="\n".join(notes), wraplength=max(card_width, columns * card_width))
         self.window.update_idletasks()
         width, height = self.cards.winfo_reqwidth(), self.cards.winfo_reqheight()
-        max_height = max(100, work.bottom - work.top - 160)
-        self.canvas.configure(width=width, height=min(height, max_height), scrollregion=(0, 0, width, height))
+        max_width = max(240, work.right - work.left - 32)
+        max_height = max(100, work.bottom - work.top - int(160 * scale))
+        self.canvas.configure(width=min(width, max_width), height=min(height, max_height),
+                              scrollregion=(0, 0, width, height))
         if height > max_height:
             self.scrollbar.pack(side="right", fill="y")
         else:
@@ -227,18 +282,21 @@ class TrayPopup:
         work = work_area(anchor)
         self.render(work)
         width, height = self.window.winfo_reqwidth(), self.window.winfo_reqheight()
-        if self.visible and (width, height) == (self.window.winfo_width(), self.window.winfo_height()):
-            return
         x, y = popup_position(anchor, work, width, height)
+        placement = (x, y, width, height)
+        if self.visible and self._last_placement == placement:
+            return
         self.window.geometry(f"{width}x{height}")
         # Map the Tk wrapper without activating it. A separate deiconify can
         # take focus before SetWindowPos and cause Explorer to dismiss the panel.
         USER.SetWindowPos(self.hwnd, wintypes.HWND(-1), x, y, width, height, 0x10 | 0x40)
+        self._last_placement = placement
         self.visible = True
 
     def hide(self):
         self.window.withdraw()
         self.visible = False
+        self._last_placement = None
         self.hover_since = self.leave_since = None
 
     def _open(self):
@@ -253,6 +311,9 @@ class TrayPopup:
     def _poll(self):
         self.timer = None
         now = time.monotonic()
+        btn_down = mouse_button_down()
+        if isinstance(self.icon, HoverIcon):
+            self.icon.refresh_menu_state(now, btn_down)
         point = wintypes.POINT()
         have_cursor = USER.GetCursorPos(ctypes.byref(point))
         on_icon = have_cursor and self.icon.visible and self.locator.hit(keep_visible=self.visible)
@@ -262,7 +323,7 @@ class TrayPopup:
         if self.visible and USER.GetAsyncKeyState(0x1B) & 0x8000:  # VK_ESCAPE
             self.icon.hover_blocked = True
             self.hide()
-        elif self.icon.menu_open or mouse_button_down() or now < self.icon.suppress_until:
+        elif self.icon.menu_open or btn_down or now < self.icon.suppress_until:
             self.hide()
         elif getattr(self.icon, "hover_blocked", False) is True:
             self.hide()
@@ -273,7 +334,10 @@ class TrayPopup:
             if self.hover_since is None:
                 self.hover_since = now
             if now - self.hover_since >= 0.3 and not self.visible:
-                self.show(wintypes.RECT(point.x, point.y, point.x + 1, point.y + 1))
+                anchor = self.locator.confirmed
+                if not (anchor and contains(anchor, point.x, point.y)):
+                    anchor = wintypes.RECT(point.x, point.y, point.x + 1, point.y + 1)
+                self.show(anchor)
         else:
             self.hover_since = None
             if self.visible and have_cursor and contains(popup, point.x, point.y):

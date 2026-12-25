@@ -1,6 +1,6 @@
 # 项目文件与归档
 
-当前版本：2.1.1。日常启动入口是项目根目录的 `SSDMonitor.exe`。
+当前版本：2.2.0。日常启动入口是项目根目录的 `SSDMonitor.exe`。
 
 ## 当前目录
 
@@ -16,7 +16,7 @@
 | `docs/` | 当前目录说明与界面示例 |
 | `third_party/` | 随包第三方许可证和源码 |
 | `data/config.json` | 当前配置、每盘状态、待写队列 |
-| `data/v2/` | 当前多硬盘 Excel 日志 |
+| `data/v2/` | 当前多硬盘 Excel 日志与 `monitor.db` SQLite 主存 |
 | `data/backups/` | 配置迁移自动备份；保留配置中引用的位置 |
 | `build/` | 当前构建缓存和验证报告，本地保留 |
 | `dist/` | 当前 exe 和便携压缩包，本地生成 |

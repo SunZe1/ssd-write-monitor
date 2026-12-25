@@ -1,4 +1,4 @@
-SSD 写入监控 2.1.1 · Windows x64 便携版
+SSD 写入监控 2.2.0 · Windows x64 便携版
 
 使用：
 1. 如果旧版正在运行，先在旧托盘菜单中选择“退出”。
@@ -55,6 +55,7 @@ GiB/TiB 为 1024 进制，容量 GB 为 1000 进制。
 文件：
 data/config.json                  每盘设置、状态与待写队列
 data/monitor.log                  运行及错误日志（自动轮转）
+data/v2/monitor.db                SQLite 本地历史主存（WAL 模式）
 data/v2/write_log-YYYY-MM.xlsx    按月采样明细
 data/v2/daily_summary.xlsx         每盘每天的汇总
 data/v2/trend_summary.xlsx         趋势与近 7 日日均
@@ -63,6 +64,7 @@ data/v2/process_activity-YYYY-MM.xlsx  整机进程 I/O 参考
 Excel 占用日志时：
 采样数据会先持久化到配置中的待写队列，关闭 Excel 后自动补写。
 程序每 30 秒重试补写；重启也会继续，不重复累计。
+也可在托盘菜单开启“低写入模式（按小时同步 Excel）”，日常即时写入 SQLite 并按小时同步 Excel，或随时点击“导出 Excel”。
 工作簿损坏时保留原文件和 .bad 副本，提示修复；不会清空历史文件。
 本机制无法抵抗磁盘物理损坏，重要历史仍建议定期备份。
 

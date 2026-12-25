@@ -18,6 +18,7 @@ DEFAULT_CONFIG = {
     "interval_minutes": 10,
     "auto_start": False,
     "track_processes": True,
+    "excel_export_mode": "realtime",
     "disks": {},
     "_state": {"disks": {}, "pending_batches": []},
 }
@@ -93,6 +94,8 @@ def load_config():
             raise ValueError("运行状态格式错误，未覆盖原配置")
         if cfg.get("interval_minutes") not in (5, 10, 30, 60):
             cfg["interval_minutes"] = 10
+        if cfg.get("excel_export_mode") not in ("realtime", "hourly"):
+            cfg["excel_export_mode"] = "realtime"
         if version == 1:
             save_config(cfg)
         return cfg

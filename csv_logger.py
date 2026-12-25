@@ -127,47 +127,94 @@ def _records(sheet, columns):
     return [record for _, record in _numbered_records(sheet, columns)]
 
 
+def _cleanup_stale_temps(directory, max_age_seconds=3600):
+    """清理异常中断后遗留的陈旧 .xlsx-*.xlsx 临时文件。"""
+    root = Path(directory)
+    if not root.exists():
+        return
+    now = time.time()
+    for temp_file in root.glob(".xlsx-*.xlsx"):
+        try:
+            if now - temp_file.stat().st_mtime > max_age_seconds:
+                temp_file.unlink()
+        except OSError:
+            pass
+
+
 def _upsert(path, columns, incoming, keys, update_field=None, transform=None):
     if not incoming:
         return
     book = _open_book(path, columns)
     try:
         sheet = book.active
-        existing = _numbered_records(sheet, columns)
-        row_numbers = {tuple(record[key] for key in keys): index for index, record in existing}
+        field_names = [field for field, _ in columns]
         changed = False
-        for record in incoming:
-            key = tuple(record[field] for field in keys)
-            row = row_numbers.get(key)
-            if row is not None:
-                if not update_field:
+        changed_records = []
+        if len(keys) == 1 and update_field is None:
+            key_field = keys[0]
+            key_col = field_names.index(key_field) + 1
+            existing_keys = {
+                row[0]
+                for row in sheet.iter_rows(
+                    min_row=2, min_col=key_col, max_col=key_col, values_only=True
+                )
+                if row[0] is not None
+            }
+            next_row = sheet.max_row + 1
+            for record in incoming:
+                key_val = record[key_field]
+                if key_val in existing_keys:
                     continue
-                column = [field for field, _ in columns].index(update_field) + 1
-                saved_at = sheet.cell(row, column).value or ""
-                if saved_at > record[update_field]:
-                    continue
-            else:
-                row = sheet.max_row + 1
-                row_numbers[key] = row
-            _assign(sheet, row, columns, record)
-            changed = True
+                _assign(sheet, next_row, columns, record)
+                existing_keys.add(key_val)
+                next_row += 1
+                changed = True
+                changed_records.append(record)
+        else:
+            existing = _numbered_records(sheet, columns)
+            row_numbers = {tuple(record[key] for key in keys): index for index, record in existing}
+            update_col = field_names.index(update_field) + 1 if update_field else None
+            for record in incoming:
+                key = tuple(record[field] for field in keys)
+                row = row_numbers.get(key)
+                if row is not None:
+                    if not update_field:
+                        continue
+                    saved_at = sheet.cell(row, update_col).value or ""
+                    if saved_at > record[update_field]:
+                        continue
+                else:
+                    row = sheet.max_row + 1
+                    row_numbers[key] = row
+                _assign(sheet, row, columns, record)
+                changed = True
+                changed_records.append(record)
         if changed:
             if transform:
-                transform(sheet, columns)
+                transform(sheet, columns, changed_records)
             sheet.auto_filter.ref = sheet.dimensions
             _safe_save(book, path)
     finally:
         book.close()
 
 
-def _averages(sheet, columns):
-    """日期窗口内有采样的日均；没有记录的日期不伪装成零写入。"""
+def _averages(sheet, columns, changed_records=None):
+    """日期窗口内有采样的日均；仅重算受影响日期及其后 6 天，避免全表反复重写。"""
     rows = _numbered_records(sheet, columns)
     by_disk = defaultdict(dict)
     for _, row in rows:
         by_disk[row["disk_id"]][date.fromisoformat(row["date"])] = float(row["written_gib"] or 0)
+    affected = None
+    if changed_records is not None:
+        affected = set()
+        for rec in changed_records:
+            rec_day = date.fromisoformat(rec["date"])
+            for offset in range(7):
+                affected.add((rec["disk_id"], rec_day + timedelta(days=offset)))
     for index, row in rows:
         day = date.fromisoformat(row["date"])
+        if affected is not None and (row["disk_id"], day) not in affected:
+            continue
         window = by_disk[row["disk_id"]]
         values = [
             window[candidate] for candidate in (day - timedelta(days=n) for n in range(7))
@@ -183,6 +230,7 @@ def flush_batches(batches, directory=None):
     root = Path(directory) if directory is not None else EXPORT_DIR
     with EXPORT_LOCK:
         root.mkdir(parents=True, exist_ok=True)
+        _cleanup_stale_temps(root)
         samples, processes, days = defaultdict(list), defaultdict(list), []
         for batch in batches:
             for item in batch["samples"]:
@@ -242,11 +290,14 @@ def get_recent_trend(disk_id=None, days=30, directory=None):
     if not path.exists():
         return []
     with EXPORT_LOCK:
-        book = _open_book(path, TREND_COLUMNS)
+        book = load_workbook(path, read_only=True, data_only=True)
         try:
+            sheet = book.active
+            if [cell.value for cell in sheet[1]] != [label for _, label in TREND_COLUMNS]:
+                raise ValueError("趋势汇总表头不匹配")
             cutoff = (date.today() - timedelta(days=days - 1)).isoformat()
             return [
-                row for row in _records(book.active, TREND_COLUMNS)
+                row for row in _records(sheet, TREND_COLUMNS)
                 if row["date"] >= cutoff and (disk_id is None or row["disk_id"] == disk_id)
             ]
         finally:

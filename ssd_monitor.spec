@@ -18,7 +18,7 @@ binaries = [(str(smart), ".")]
 runtime_dir = Path(sys.prefix) / "Library" / "bin"
 if runtime_dir.is_dir():
     os.environ["PATH"] = str(runtime_dir) + os.pathsep + os.environ.get("PATH", "")
-    for name in ("ffi.dll", "libexpat.dll", "liblzma.dll", "libbz2.dll", "tcl86t.dll", "tk86t.dll"):
+    for name in ("ffi.dll", "libexpat.dll", "liblzma.dll", "libbz2.dll", "sqlite3.dll", "tcl86t.dll", "tk86t.dll"):
         candidate = runtime_dir / name
         if candidate.is_file():
             binaries.append((str(candidate), "."))

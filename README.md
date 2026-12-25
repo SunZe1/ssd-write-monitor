@@ -1,11 +1,11 @@
-# SSD Write Monitor 2.1.1
+# SSD Write Monitor 2.2.0
 
 Windows 多固态硬盘写入监控，常驻系统托盘。优先支持 NVMe SSD，包括后续加装的多块固态盘。
 
 ## 直接使用
 
 从 [GitHub Releases](https://github.com/SunZe1/ssd-write-monitor/releases/latest) 下载
-**SSDMonitor-2.1.1-portable.zip**，解压到可写文件夹。
+**SSDMonitor-2.2.0-portable.zip**，解压到可写文件夹。
 退出旧版托盘程序，再双击 **SSDMonitor.exe**。
 本地构建后也可直接运行项目根目录的 exe，便携包位于 dist 目录。
 
@@ -23,7 +23,12 @@ Windows 多固态硬盘写入监控，常驻系统托盘。优先支持 NVMe SSD
 - 托盘悬停浮窗按硬盘分列，每列竖向显示今日写入、近七天写入、近七天日均写入、健康度、总写入。
 - 单盘读取失败不阻断其他硬盘；离线硬盘保留历史，重接后重新关联。
 - 整机进程 I/O 单独记录，明确不归属到具体硬盘；过滤 PID 重用导致的错误差值。
-- 后台错误写入轮转日志，界面显示读取、配置及 Excel 保存异常。
+- 后台错误写入轮转日志，界面显示读取、配置及 Excel 保存异常；历史提示支持一键忽略。
+- 内置 WAL 模式 SQLite 主存引擎（`data/v2/monitor.db`），支持低写入模式（按小时同步 Excel）及随时手动导出。
+- 使用 Win32 API 直接映射盘符并支持序列号回退，兼容更多 SATA/USB 外置 SSD 与健康度属性。
+- 午夜边界（23:59:55 / 00:00:05）对齐采集与休眠唤醒补采，减少跨夜未分配区间。
+- 动态托盘状态灯与关键告警/高温（≥75℃）去重系统通知；重复启动可自动唤起主窗口。
+- 主窗口包含近七天写入列、表头排序、离线盘移除与最近 30 天写入趋势柱状图。
 
 ## 托盘悬停显示
 
@@ -84,6 +89,7 @@ SATA 只接受明确标注写入单位的属性，不再把所有 F1 / 241 都�
 |---|---|
 | data/config.json | 配置、每盘状态、待写队列 |
 | data/monitor.log | 运行日志，2 MB 轮转，保留 3 份 |
+| data/v2/monitor.db | SQLite 本地历史主存（WAL 模式，即时写入与查询） |
 | data/v2/write_log-YYYY-MM.xlsx | 每盘采样明细，按月保存 |
 | data/v2/daily_summary.xlsx | 日期＋硬盘的每日汇总 |
 | data/v2/trend_summary.xlsx | 每盘趋势、近 7 日采样日均 |
@@ -122,9 +128,11 @@ exe 诊断模式（只用临时数据目录，报告写到指定路径）：
 
 | 模块 | 职责 |
 |---|---|
-| disk_monitor.py | Tk 管理窗口、托盘、调度、单实例 |
-| monitor_service.py | 每盘状态、统计、队列提交、故障隔离 |
-| smart_reader.py | smartctl JSON、身份、健康度、盘符映射 |
+| disk_monitor.py | Tk 管理窗口、托盘、状态灯、告警通知、调度、单实例唤起 |
+| monitor_service.py | 每盘状态、统计、队列提交、导出节流、故障隔离 |
+| storage_db.py | SQLite WAL 历史主存引擎、幂等写入与趋势查询 |
+| version.py | 应用版本单一事实源 |
+| smart_reader.py | smartctl JSON、身份、NVMe/SATA 健康度、Win32 盘符映射 |
 | config_manager.py | 原子配置写入、旧版备份迁移 |
 | csv_logger.py | xlsx 批量导出、去重和趋势 |
 | tray_popup.py | 每盘一列的悬停浮窗、定位与显隐 |

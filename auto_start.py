@@ -1,7 +1,10 @@
-﻿import winreg
+﻿import logging
 import os
+import shlex
 import sys
+import winreg
 
+LOG = logging.getLogger(__name__)
 REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "SSDMonitor"
 
@@ -12,12 +15,61 @@ def get_script_path():
     return os.path.join(base, "disk_monitor.py")
 
 
-def is_auto_start_enabled():
+def expected_command():
+    """返回当前运行入口对应的标准开机自启命令行。"""
+    if getattr(sys, "frozen", False):
+        return f'"{os.path.abspath(sys.executable)}"'
+    script = os.path.abspath(get_script_path())
+    pythonw = _find_pythonw()
+    if os.path.isabs(pythonw) or os.sep in pythonw or "/" in pythonw:
+        pythonw = os.path.abspath(pythonw)
+    return f'"{pythonw}" "{script}"'
+
+
+def _split_command(cmd):
+    if not isinstance(cmd, str) or not cmd.strip():
+        return []
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_READ)
-        value, _ = winreg.QueryValueEx(key, APP_NAME)
-        winreg.CloseKey(key)
-        return True
+        parts = shlex.split(cmd, posix=False)
+    except ValueError:
+        return []
+    cleaned = []
+    for part in parts:
+        if len(part) >= 2 and part[0] == part[-1] and part[0] in ('"', "'"):
+            part = part[1:-1]
+        cleaned.append(part)
+    return cleaned
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _command_matches_current(cmd):
+    """校验注册表命令行是否确实指向当前的 exe 或源码入口。"""
+    parts = _split_command(cmd)
+    if getattr(sys, "frozen", False):
+        return len(parts) == 1 and _norm_path(parts[0]) == _norm_path(sys.executable)
+    if len(parts) != 2:
+        return False
+    launcher, script = parts
+    if _norm_path(script) != _norm_path(get_script_path()):
+        return False
+    if os.path.basename(launcher).lower() != "pythonw.exe":
+        return False
+    pythonw = _find_pythonw()
+    if os.path.isabs(pythonw) or os.sep in pythonw or "/" in pythonw:
+        return _norm_path(launcher) == _norm_path(pythonw)
+    return launcher.lower() == "pythonw.exe"
+
+
+def is_auto_start_enabled(verify_target=True):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, APP_NAME)
+        if not verify_target:
+            return True
+        return isinstance(value, str) and _command_matches_current(value)
     except (FileNotFoundError, OSError):
         return False
 
@@ -55,22 +107,15 @@ def _find_pythonw():
 
 def set_auto_start(enabled):
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_SET_VALUE)
-        if enabled:
-            if getattr(sys, "frozen", False):
-                cmd = f'"{sys.executable}"'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, expected_command())
             else:
-                script = get_script_path()
-                pythonw = _find_pythonw()
-                cmd = f'"{pythonw}" "{script}"'
-            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
-        else:
-            try:
-                winreg.DeleteValue(key, APP_NAME)
-            except FileNotFoundError:
-                pass
-        winreg.CloseKey(key)
+                try:
+                    winreg.DeleteValue(key, APP_NAME)
+                except FileNotFoundError:
+                    pass
         return True
-    except OSError as e:
-        print(f"设置开机自启失败: {e}")
+    except OSError:
+        LOG.exception("设置开机自启失败")
         return False
